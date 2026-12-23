@@ -24,6 +24,7 @@ import random
 import re
 import string
 import sys
+import sysconfig
 import tarfile
 import time
 import typing
@@ -55,6 +56,8 @@ def _make_output(
         pylogging_logger=None,
         pylogging_level=None,
         pylogging_name=None,
+        fn_write=None,
+        fn_flush=None,
         default=None,
         ):
     '''
@@ -94,6 +97,10 @@ def _make_output(
                 Only used if <pylogging_logger> is None:
                     If <pylogging_name> is None, we set it to 'pymupdf'.
                     Then we do: pylogging_logger = logging.getLogger(pylogging_name)
+        fn_write:
+            .
+        fn_flush:
+            .
     '''
     if text is not None:
         # Textual specification, for example from from environment variable.
@@ -157,6 +164,16 @@ def _make_output(
             def flush(self):
                 pass
         ret = Out()
+    elif fn_write:
+        class Out:
+            def write(self, text):
+                fn_write(text)
+            def flush(self):
+                if fn_flush:
+                    fn_flush()
+        ret = Out()
+    elif fn_flush:
+        assert 0, f'fn_flush specified without fn_write'
     else:
         ret = default
     return ret
@@ -193,6 +210,8 @@ def set_messages(
         pylogging_logger=None,
         pylogging_level=None,
         pylogging_name=None,
+        fn_write=None,
+        fn_flush=None,
         ):
     '''
     Sets destination of PyMuPDF messages. See _make_output() for details.
@@ -208,6 +227,8 @@ def set_messages(
             pylogging_logger=pylogging_logger,
             pylogging_level=pylogging_level,
             pylogging_name=pylogging_name,
+            fn_write=fn_write,
+            fn_flush=fn_flush,
             default=_g_out_message,
             )
 
@@ -285,7 +306,7 @@ def exception_info():
 # PDF names must not contain these characters:
 INVALID_NAME_CHARS = set(string.whitespace + "()<>[]{}/%" + chr(0))
 
-def get_env_bool( name, default):
+def get_env_bool( name, default, verbose=True):
     '''
     Returns `True`, `False` or `default` depending on whether $<name> is '1',
     '0' or unset. Otherwise assert-fails.
@@ -299,11 +320,11 @@ def get_env_bool( name, default):
         ret = False
     else:
         assert 0, f'Unrecognised value for {name}: {v!r}'
-    if ret != default:
+    if ret != default and verbose:
         log(f'Using non-default setting from {name}: {v!r}')
     return ret
 
-def get_env_int( name, default):
+def get_env_int( name, default, verbose=True):
     '''
     Returns `True`, `False` or `default` depending on whether $<name> is '1',
     '0' or unset. Otherwise assert-fails.
@@ -313,7 +334,7 @@ def get_env_int( name, default):
         ret = default
     else:
         ret = int(v)
-    if ret != default:
+    if ret != default and verbose:
         log(f'Using non-default setting from {name}: {v}')
     return ret
 
@@ -324,7 +345,6 @@ g_exceptions_verbose = get_env_int( 'PYMUPDF_EXCEPTIONS_VERBOSE', 1)
 # $PYMUPDF_USE_EXTRA overrides whether to use optimised C fns in `extra`.
 #
 g_use_extra = get_env_bool( 'PYMUPDF_USE_EXTRA', True)
-
 
 # Global switches
 #
@@ -414,11 +434,23 @@ else:
     #
     try:
         from . import mupdf
-    except Exception:
+    except ImportError:
         import mupdf
     if hasattr(mupdf, 'internal_check_ndebug'):
         mupdf.internal_check_ndebug()
-    mupdf.reinit_singlethreaded()
+    
+    from . import _build
+    
+    # If 1, python is a free-thread build. But the gil might have been disabled.
+    Py_GIL_DISABLED = sysconfig.get_config_var('Py_GIL_DISABLED')
+    
+    if _build.thread_safe and Py_GIL_DISABLED == 1 and not sys._is_gil_enabled():
+        #print(f'### Not calling mupdf.reinit_singlethreaded()')
+        pass
+    else:
+        #print(f'### Calling mupdf.reinit_singlethreaded()')
+        mupdf.reinit_singlethreaded()
+
 
 def _int_rc(text):
     '''
@@ -9826,6 +9858,7 @@ def _make_PdfFilterOptions(
                         transform,
                         options,
                         self.sopts.internal(),
+                        #**(dict(fzlocked=True) if PYMUPDF_THREAD_SAFE else dict()), # Avoid deadlock.
                         )
 
         factory = Factory()
